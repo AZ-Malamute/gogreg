@@ -1,0 +1,17 @@
+domain SnowSports
+light 42000 lux snow
+
+machine SkiRun {
+    state Lift
+    state Ridge
+    state Descent
+    state Carving
+    state GlareRisk
+    state Finished
+
+    Lift -> Ridge
+    Ridge -> Descent
+    Descent -> Carving
+    Carving -> Finished
+    Descent -> GlareRisk when light > 25000 lux
+}

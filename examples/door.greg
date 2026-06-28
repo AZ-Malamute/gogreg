@@ -1,0 +1,9 @@
+machine Door {
+    state Open
+    state Closed
+    state Locked
+
+    Open -> Closed
+    Closed -> Locked
+    Locked -> Closed
+}

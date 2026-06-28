@@ -1,0 +1,9 @@
+{
+  "name": "gogreg",
+  "version": "0.0.1",
+  "private": true,
+  "scripts": {
+    "playground": "python3 -m http.server 8000",
+    "test": "python3 -m pytest -q"
+  }
+}

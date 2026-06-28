@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>GoGreg Playground</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--panel2:#1f2633;--text:#f0f3f8;--muted:#9aa7b7;--line:#303846;--blue:#4f8cff;--yellow:#f2cc60;--green:#7ee787;--red:#ff7b72}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif}
+header{height:52px;background:#10151d;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 16px;font-weight:800}
+.grid{height:calc(100vh - 52px);display:grid;grid-template-columns:240px 1fr 1fr 360px}
+.side,.inspect{background:var(--panel);overflow:auto}.side{border-right:1px solid var(--line)}.inspect{border-left:1px solid var(--line);overflow:auto}
+.section{font-size:11px;color:var(--muted);letter-spacing:.12em;text-transform:uppercase;padding:16px 14px 8px}.file{padding:9px 14px;cursor:pointer}.file:hover{background:#1b2230}.active{background:var(--panel2);border-left:3px solid var(--blue);padding-left:11px}
+.editor{display:grid;grid-template-rows:44px 1fr;border-right:1px solid var(--line)}.head{height:44px;background:#111821;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 12px;color:var(--muted);font-size:13px}
+textarea{width:100%;height:100%;resize:none;border:0;outline:0;background:#0c1017;color:var(--text);padding:18px;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+.graph{position:relative;background:#0f141d;overflow:auto}.canvas{position:relative;min-width:900px;min-height:600px}svg{position:absolute;inset:0;width:100%;height:100%}
+.node{position:absolute;min-width:120px;text-align:center;padding:13px 16px;background:#18233a;border:1px solid #5c6f95;border-radius:14px;font-weight:850}.warn{border-color:var(--yellow);color:var(--yellow)}
+button{background:var(--blue);color:white;border:0;border-radius:8px;font-weight:750;padding:8px 11px;margin:5px;cursor:pointer}.secondary{background:#30384a}
+.card{margin:12px;border:1px solid var(--line);border-radius:12px;background:var(--panel2);padding:12px}pre{white-space:pre-wrap;margin:0;font:12.5px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}.bad{color:var(--red)}.warnText{color:var(--yellow)}
+</style>
+</head>
+<body>
+<header>GoGreg Playground — Truth-oriented state-machine language seed</header>
+<div class="grid">
+<aside class="side">
+  <div class="section">Examples</div>
+  <div class="file active" onclick="loadExample('scuba')">Scuba</div>
+  <div class="file" onclick="loadExample('ski')">Snow sports</div>
+  <div class="file" onclick="loadExample('sky')">Skydiving</div>
+  <div class="file" onclick="loadExample('door')">Door</div>
+  <div class="section">Actions</div>
+  <button onclick="compile()">Build</button>
+  <button class="secondary" onclick="download('truth.json', ir.textContent)">Export IR</button>
+</aside>
+<section class="editor"><div class="head">main.greg <span>.greg</span></div><textarea id="src"></textarea></section>
+<section class="editor"><div class="head">State graph <span id="status"></span></div><div class="graph"><div class="canvas" id="canvas"><svg id="svg"></svg></div></div></section>
+<aside class="inspect"><div class="section">Diagnostics</div><div class="card"><pre id="diag"></pre></div><div class="section">Truth IR</div><div class="card"><pre id="ir"></pre></div></aside>
+</div>
+<script>
+const examples={
+scuba:`domain Scuba
+light 800 lux underwater
+
+machine Dive {
+    state Surface
+    state Descent
+    state Bottom
+    state Ascent
+    state SafetyStop
+    state Surfaced
+    state LowVisibility
+
+    Surface -> Descent
+    Descent -> Bottom
+    Bottom -> Ascent
+    Ascent -> SafetyStop when depth < 20 feet
+    SafetyStop -> Surfaced
+    Bottom -> LowVisibility when light < 100 lux
+}`,
+ski:`domain SnowSports
+light 42000 lux snow
+
+machine SkiRun {
+    state Lift
+    state Ridge
+    state Descent
+    state Carving
+    state GlareRisk
+    state Finished
+
+    Lift -> Ridge
+    Ridge -> Descent
+    Descent -> Carving
+    Carving -> Finished
+    Descent -> GlareRisk when light > 25000 lux
+}`,
+sky:`domain Skydiving
+light 16000 lux daylight
+
+machine Jump {
+    state Aircraft
+    state Exit
+    state Freefall
+    state Canopy
+    state LandingPattern
+    state Landed
+
+    Aircraft -> Exit
+    Exit -> Freefall
+    Freefall -> Canopy when altitude < 5000 feet
+    Canopy -> LandingPattern
+    LandingPattern -> Landed
+}`,
+door:`machine Door {
+    state Open
+    state Closed
+    state Locked
+
+    Open -> Closed
+    Closed -> Locked
+    Locked -> Closed
+}`
+};
+function loadExample(k){document.querySelectorAll('.file').forEach(f=>f.classList.remove('active'));event.target.classList.add('active');src.value=examples[k];compile();}
+function parse(s){
+ const domain=(s.match(/domain\s+([A-Za-z_][A-Za-z0-9_]*)/)||[])[1]||"General";
+ const lm=s.match(/light\s+([0-9.]+)\s+lux(?:\s+([A-Za-z_][A-Za-z0-9_]*))?/);
+ const light={lux:lm?Number(lm[1]):null,context:lm?(lm[2]||"ambient"):"none"};
+ const mm=s.match(/machine\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([\s\S]*?)\}/); if(!mm) throw Error("No machine found.");
+ const name=mm[1], states=[], transitions=[], notes=[];
+ mm[2].split('\\n').forEach(raw=>{const line=raw.replace(/\/\/.*$/,'').trim(); if(!line)return;
+  let sm=line.match(/^state\s+([A-Za-z_][A-Za-z0-9_]*)$/); if(sm){states.push(sm[1]);return;}
+  let tm=line.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*->\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s+when\s+(.+))?$/); if(tm){transitions.push({from:tm[1],to:tm[2],condition:tm[3]||null});return;}
+  notes.push("error: "+line);
+ });
+ const set=new Set(states); transitions.forEach(t=>{if(!set.has(t.from))notes.push("error: unknown source "+t.from); if(!set.has(t.to))notes.push("error: unknown target "+t.to);});
+ if(domain==="SnowSports"&&light.lux>25000)notes.push("warning: high snow glare");
+ return {domain,light,name,states,transitions,notes};
+}
+function compile(){try{const m=parse(src.value);draw(m);status.textContent=m.name;diag.innerHTML=(m.notes.length?m.notes.join('\\n'):'Build succeeded. No diagnostics.').replace(/warning:[^\\n]*/g,x=>`<span class="warnText">${x}</span>`).replace(/error:[^\\n]*/g,x=>`<span class="bad">${x}</span>`);ir.textContent=JSON.stringify({kind:"TruthIR",version:"repo-seed",domain:m.domain,light:m.light,machines:[{name:m.name,states:m.states,transitions:m.transitions}]},null,2);}catch(e){diag.textContent="Build failed: "+e.message;}}
+function draw(m){[...canvas.querySelectorAll('.node')].forEach(n=>n.remove());svg.innerHTML='<defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#8ea0bd"/></marker></defs>';svg.setAttribute("viewBox","0 0 900 600");const cx=450,cy=285,r=Math.min(260,95+25*m.states.length),pos={};m.states.forEach((st,i)=>{const a=Math.PI*2*i/m.states.length-Math.PI/2;pos[st]={x:cx+Math.cos(a)*r,y:cy+Math.sin(a)*r};});m.transitions.forEach(t=>{if(!pos[t.from]||!pos[t.to])return;const a=pos[t.from],b=pos[t.to],l=document.createElementNS("http://www.w3.org/2000/svg","line");l.setAttribute("x1",a.x);l.setAttribute("y1",a.y);l.setAttribute("x2",b.x);l.setAttribute("y2",b.y);l.setAttribute("stroke","#8ea0bd");l.setAttribute("stroke-width","2");l.setAttribute("marker-end","url(#arrow)");svg.appendChild(l);});m.states.forEach(st=>{const p=pos[st],d=document.createElement("div");d.className="node"+(/Glare|LowVisibility/.test(st)?" warn":"");d.style.left=(p.x-60)+"px";d.style.top=(p.y-22)+"px";d.textContent=st;canvas.appendChild(d);});}
+function download(name,text){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/plain'}));a.download=name;a.click();}
+src.value=examples.scuba;compile();
+</script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+domain Skydiving
+light 16000 lux daylight
+
+machine Jump {
+    state Aircraft
+    state Exit
+    state Freefall
+    state Canopy
+    state LandingPattern
+    state Landed
+
+    Aircraft -> Exit
+    Exit -> Freefall
+    Freefall -> Canopy when altitude < 5000 feet
+    Canopy -> LandingPattern
+    LandingPattern -> Landed
+}

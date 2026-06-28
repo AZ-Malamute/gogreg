@@ -1,0 +1,19 @@
+domain Scuba
+light 800 lux underwater
+
+machine Dive {
+    state Surface
+    state Descent
+    state Bottom
+    state Ascent
+    state SafetyStop
+    state Surfaced
+    state LowVisibility
+
+    Surface -> Descent
+    Descent -> Bottom
+    Bottom -> Ascent
+    Ascent -> SafetyStop when depth < 20 feet
+    SafetyStop -> Surfaced
+    Bottom -> LowVisibility when light < 100 lux
+}

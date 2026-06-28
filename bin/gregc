@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""
+gregc — GoGreg compiler seed
+
+A tiny playable prototype:
+- Parse `.greg` machine declarations
+- Parse optional `domain` and `light ... lux ...` declarations
+- Validate state transitions
+- Emit Truth IR JSON
+- Emit Swift seed code
+- Emit Graphviz DOT
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+
+@dataclass
+class Transition:
+    from_state: str
+    to_state: str
+    condition: Optional[str] = None
+
+
+@dataclass
+class Machine:
+    name: str
+    states: list[str]
+    transitions: list[Transition]
+
+
+@dataclass
+class Program:
+    source_file: str
+    domain: str
+    light_lux: Optional[float]
+    light_context: str
+    machine: Machine
+
+
+class GregCompileError(Exception):
+    pass
+
+
+MACHINE_RE = re.compile(r"machine\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([\s\S]*?)\}", re.MULTILINE)
+STATE_RE = re.compile(r"^state\s+([A-Za-z_][A-Za-z0-9_]*)$")
+TRANSITION_RE = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_]*)\s*->\s*([A-Za-z_][A-Za-z0-9_]*)(?:\s+when\s+(.+))?$"
+)
+
+
+def strip_comments(line: str) -> str:
+    return line.split("//", 1)[0].strip()
+
+
+def ev100(lux: Optional[float]) -> Optional[float]:
+    if lux is None or lux <= 0:
+        return None
+    return math.log2(lux / 2.5)
+
+
+def parse_source(source: str, source_file: str) -> Program:
+    domain_match = re.search(r"domain\s+([A-Za-z_][A-Za-z0-9_]*)", source)
+    domain = domain_match.group(1) if domain_match else "General"
+
+    light_match = re.search(r"light\s+([0-9.]+)\s+lux(?:\s+([A-Za-z_][A-Za-z0-9_]*))?", source)
+    light_lux = float(light_match.group(1)) if light_match else None
+    light_context = light_match.group(2) if light_match and light_match.group(2) else "ambient"
+
+    machine_match = MACHINE_RE.search(source)
+    if not machine_match:
+        raise GregCompileError("no machine declaration found")
+
+    name = machine_match.group(1)
+    body = machine_match.group(2)
+    states: list[str] = []
+    transitions: list[Transition] = []
+
+    for raw in body.splitlines():
+        line = strip_comments(raw)
+        if not line:
+            continue
+
+        sm = STATE_RE.match(line)
+        if sm:
+            state = sm.group(1)
+            if state in states:
+                raise GregCompileError(f"duplicate state: {state}")
+            states.append(state)
+            continue
+
+        tm = TRANSITION_RE.match(line)
+        if tm:
+            transitions.append(Transition(tm.group(1), tm.group(2), tm.group(3)))
+            continue
+
+        raise GregCompileError(f"unrecognized line: {line}")
+
+    return Program(source_file, domain, light_lux, light_context, Machine(name, states, transitions))
+
+
+def validate(program: Program) -> list[str]:
+    diagnostics: list[str] = []
+    machine = program.machine
+    state_set = set(machine.states)
+
+    if not machine.states:
+        diagnostics.append(f"error: machine {machine.name} declares no states")
+
+    for t in machine.transitions:
+        if t.from_state not in state_set:
+            diagnostics.append(f"error: transition source '{t.from_state}' is not declared")
+        if t.to_state not in state_set:
+            diagnostics.append(f"error: transition target '{t.to_state}' is not declared")
+
+    if machine.states:
+        reachable = {machine.states[0]}
+        changed = True
+        while changed:
+            changed = False
+            for t in machine.transitions:
+                if t.from_state in reachable and t.to_state in state_set and t.to_state not in reachable:
+                    reachable.add(t.to_state)
+                    changed = True
+
+        for state in machine.states:
+            if state not in reachable:
+                diagnostics.append(f"warning: state '{state}' is unreachable from '{machine.states[0]}'")
+
+    if program.light_lux is not None:
+        if program.domain == "Scuba" and program.light_lux < 100:
+            diagnostics.append("warning: low underwater light; visibility state may be required")
+        if program.domain == "SnowSports" and program.light_lux > 25000:
+            diagnostics.append("warning: high snow glare; goggles or exposure compensation recommended")
+        if program.domain == "Skydiving" and program.light_lux < 500:
+            diagnostics.append("warning: low daylight visibility; jump visibility constraints required")
+
+    return diagnostics
+
+
+def emit_ir(program: Program) -> str:
+    machine = program.machine
+    data = {
+        "kind": "TruthIR",
+        "version": "v010-repo-seed",
+        "source_file": program.source_file,
+        "domain": program.domain,
+        "light": {
+            "kind": "LightTruth",
+            "lux": program.light_lux,
+            "context": program.light_context,
+            "ev100": ev100(program.light_lux),
+        },
+        "machines": [{
+            "kind": "MachineNode",
+            "name": machine.name,
+            "states": [{"kind": "StateNode", "name": s} for s in machine.states],
+            "transitions": [{
+                "kind": "TransitionEdge",
+                "from": t.from_state,
+                "to": t.to_state,
+                "condition": t.condition,
+            } for t in machine.transitions],
+        }],
+    }
+    return json.dumps(data, indent=2)
+
+
+def swift_case(s: str) -> str:
+    return s[0].lower() + s[1:]
+
+
+def emit_swift(program: Program) -> str:
+    m = program.machine
+    cases = "\n".join(f'    case {swift_case(s)} = "{s}"' for s in m.states)
+    transitions = "\n".join(
+        f"""        case (.{swift_case(t.from_state)}, .{swift_case(t.to_state)}):
+            state = next
+            return true"""
+        for t in m.transitions
+    )
+    light_init = f"LightSample(lux: {program.light_lux})" if program.light_lux is not None else "nil"
+
+    return f"""// Generated by gregc
+// Domain: {program.domain}
+
+import Foundation
+
+struct LightSample {{
+    let lux: Double
+
+    var ev100: Double {{
+        log2(lux / 2.5)
+    }}
+}}
+
+enum {m.name}State: String, CaseIterable {{
+{cases}
+}}
+
+struct {m.name}Machine {{
+    var state: {m.name}State
+    var light: LightSample? = {light_init}
+
+    mutating func transition(to next: {m.name}State) -> Bool {{
+        switch (state, next) {{
+{transitions}
+        default:
+            return false
+        }}
+    }}
+}}
+"""
+
+
+def emit_dot(program: Program) -> str:
+    m = program.machine
+    lines = [
+        f"digraph {m.name} {{",
+        "  graph [rankdir=LR];",
+        '  node [shape=box, style="rounded"];',
+    ]
+    for s in m.states:
+        lines.append(f'  "{s}";')
+    for t in m.transitions:
+        label = f' [label="{t.condition}"]' if t.condition else ""
+        lines.append(f'  "{t.from_state}" -> "{t.to_state}"{label};')
+    lines.append("}")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="gregc")
+    ap.add_argument("source")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--ir", action="store_true")
+    ap.add_argument("--emit-swift", action="store_true")
+    ap.add_argument("--dot", action="store_true")
+    args = ap.parse_args()
+
+    try:
+        path = Path(args.source)
+        program = parse_source(path.read_text(encoding="utf-8"), str(path))
+        diagnostics = validate(program)
+        has_errors = any(d.startswith("error:") for d in diagnostics)
+
+        if args.check or not any([args.ir, args.emit_swift, args.dot]):
+            print("\n".join(diagnostics) if diagnostics else "Build succeeded. No diagnostics.")
+
+        if has_errors:
+            return 1
+
+        if args.ir:
+            print(emit_ir(program))
+        if args.emit_swift:
+            print(emit_swift(program))
+        if args.dot:
+            print(emit_dot(program))
+
+        return 0
+
+    except (OSError, GregCompileError) as e:
+        print(f"gregc error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
